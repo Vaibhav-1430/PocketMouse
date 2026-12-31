@@ -1,0 +1,7 @@
+flask>=3.0.0
+flask-sock>=0.7.0
+simple-websocket>=1.0.0
+pyautogui>=0.9.54
+qrcode[pil]>=7.4.2
+cryptography>=42.0.0
+pytest>=8.0.0
