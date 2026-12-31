@@ -54,10 +54,11 @@ Use PocketMouse across **any network** (e.g., phone on 5G, laptop on home/office
 3. Copy your Render URL (e.g. `https://pocketmouse-relay.onrender.com`) and your `POCKETMOUSE_AGENT_SECRET` from Render's **Environment** tab.
 
 ### 2. Deploy Frontend on Vercel Hobby (Free)
-1. In Vercel, import the same GitHub repository (uses [vercel.json](vercel.json)).
-2. Under **Environment Variables**, add:
+1. In Vercel, import the same GitHub repository (uses root [vercel.json](vercel.json)).
+2. Under **Build & Deployment → Root Directory**, leave it as the **repository root** (`.`, **not** `frontend`)—`vercel.json` already sets `outputDirectory: "frontend"` and runs `node scripts/build_vercel.mjs` from the root.
+3. Under **Environment Variables**, add:
    - `POCKETMOUSE_RELAY_URL` = `https://pocketmouse-relay.onrender.com` (your Render URL)
-3. Deploy. Copy your Vercel URL (e.g. `https://pocketmouse.vercel.app`).
+4. Deploy. Copy your Vercel URL (e.g. `https://pocketmouse.vercel.app`).
 
 ### 3. Run the Windows Laptop Agent
 1. Copy `.env.example` to `.env` in the `PocketMouse/` folder and fill in:
