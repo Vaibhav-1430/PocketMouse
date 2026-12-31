@@ -14,7 +14,7 @@ services:
       - key: POCKETMOUSE_TOKEN_SECRET
         generateValue: true
       - key: CORS_ALLOWED_ORIGINS
-        value: https://*.vercel.app
+        value: https://pocketmouse-plk5.vercel.app,https://*.vercel.app
       - key: PIN_TTL_SECONDS
         value: "300"
       - key: TOKEN_TTL_SECONDS

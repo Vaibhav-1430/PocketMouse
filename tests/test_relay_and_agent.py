@@ -173,6 +173,68 @@ def test_complete_http_pair_then_ws_phone_flow():
         server.shutdown()
 
 
+def test_cors_headers_across_endpoints_and_errors():
+    """Verify explicit Vercel origin CORS headers on OPTIONS, 200, 400, 401, 429, and 500 responses."""
+    origin = "https://pocketmouse-plk5.vercel.app"
+    app, state = create_relay_app(agent_secret="sec123", token_secret="tok123")
+
+    @app.route("/_test_boom")
+    def boom():
+        raise RuntimeError("boom")
+
+    client = app.test_client()
+
+    # 1. OPTIONS preflight on /api/pair
+    opt = client.options("/api/pair", headers={"Origin": origin})
+    assert opt.status_code == 204
+    assert opt.headers.get("Access-Control-Allow-Origin") == origin
+    assert "POST" in opt.headers.get("Access-Control-Allow-Methods", "")
+    assert "Content-Type" in opt.headers.get("Access-Control-Allow-Headers", "")
+
+    # 2. GET /health (200) and GET /api/status (400 + 200)
+    h = client.get("/health", headers={"Origin": origin})
+    assert h.status_code == 200
+    assert h.headers.get("Access-Control-Allow-Origin") == origin
+
+    st_bad = client.get("/api/status", headers={"Origin": origin})
+    assert st_bad.status_code == 400
+    assert st_bad.headers.get("Access-Control-Allow-Origin") == origin
+
+    # 3. POST /api/pair -> 401 & 429 rate limit still carry CORS headers
+    for _ in range(5):
+        r401 = client.post("/api/pair", json={"pin": "000000"}, headers={"Origin": origin})
+        assert r401.status_code == 401
+        assert r401.headers.get("Access-Control-Allow-Origin") == origin
+
+    r429 = client.post("/api/pair", json={"pin": "000000"}, headers={"Origin": origin})
+    assert r429.status_code == 429
+    assert r429.headers.get("Access-Control-Allow-Origin") == origin
+
+    # 4. POST /api/pair -> 200 success carries CORS headers (from a fresh IP)
+    class DummyWS:
+        def send(self, _):
+            pass
+
+    state.register_laptop("cors-win", DummyWS(), "112233")
+    r200 = client.post(
+        "/api/pair",
+        json={"pin": "112233"},
+        headers={"Origin": origin, "X-Forwarded-For": "203.0.113.10"},
+    )
+    assert r200.status_code == 200
+    assert r200.headers.get("Access-Control-Allow-Origin") == origin
+    assert r200.headers.get("Access-Control-Allow-Credentials") is None
+
+    # 5. Unhandled 500 error carries CORS headers
+    r500 = client.get("/_test_boom", headers={"Origin": origin})
+    assert r500.status_code == 500
+    assert r500.headers.get("Access-Control-Allow-Origin") == origin
+
+    # 6. Disallowed origin receives no Access-Control-Allow-Origin
+    evil = client.post("/api/pair", json={"pin": "112233"}, headers={"Origin": "https://evil.example.com"})
+    assert evil.headers.get("Access-Control-Allow-Origin") is None
+
+
 def test_to_wss_url():
     assert to_wss_url("https://pocketmouse.onrender.com/") == "wss://pocketmouse.onrender.com/ws/laptop"
     assert to_wss_url("http://127.0.0.1:5000") == "ws://127.0.0.1:5000/ws/laptop"

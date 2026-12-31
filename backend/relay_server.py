@@ -32,19 +32,30 @@ def _is_finite_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
+EXPLICIT_ALLOWED_ORIGINS = (
+    "https://pocketmouse-plk5.vercel.app",
+    "https://*.vercel.app",
+    "http://localhost:3000",
+    "http://127.0.0.1:5000",
+)
+
+
 def _allowed_origin(origin: Optional[str], allowed_csv: str) -> Optional[str]:
     if not origin:
         return None
-    allowed = [item.strip() for item in allowed_csv.split(",") if item.strip()]
-    if "*" in allowed:
-        return origin
+    normalized_origin = origin.strip().rstrip("/").lower()
+    allowed = [item.strip().rstrip("/").lower() for item in allowed_csv.split(",") if item.strip()]
     for pattern in allowed:
-        if pattern == origin:
-            return origin
-        if pattern.startswith("https://*.") and origin.startswith("https://"):
+        if pattern == "*":
+            # Never emit wildcard origins
+            continue
+        if pattern == normalized_origin:
+            return origin.strip().rstrip("/")
+        if pattern.startswith("https://*.") and normalized_origin.startswith("https://"):
             suffix = pattern[len("https://*"):]  # e.g. ".vercel.app"
-            if origin.endswith(suffix):
-                return origin
+            host = normalized_origin[len("https://"):].split("/", 1)[0]
+            if host.endswith(suffix) and len(host) > len(suffix):
+                return origin.strip().rstrip("/")
     return None
 
 
@@ -226,7 +237,7 @@ def create_relay_app(
     resolved_token_secret = token_secret if token_secret is not None else os.environ.get("POCKETMOUSE_TOKEN_SECRET", secrets.token_hex(32))
     resolved_origins = allowed_origins if allowed_origins is not None else os.environ.get(
         "CORS_ALLOWED_ORIGINS",
-        "https://*.vercel.app,http://localhost:3000,http://127.0.0.1:5000",
+        ",".join(EXPLICIT_ALLOWED_ORIGINS),
     )
     resolved_pin_ttl = pin_ttl_seconds or int(os.environ.get("PIN_TTL_SECONDS", "300"))
     resolved_token_ttl = token_ttl_seconds or int(os.environ.get("TOKEN_TTL_SECONDS", "3600"))
@@ -238,8 +249,7 @@ def create_relay_app(
         token_ttl_seconds=resolved_token_ttl,
     )
 
-    @app.after_request
-    def add_cors_headers(response):
+    def _apply_cors_headers(response):
         origin = request.headers.get("Origin")
         matched = _allowed_origin(origin, resolved_origins)
         if matched:
@@ -247,7 +257,25 @@ def create_relay_app(
             response.headers["Vary"] = "Origin"
             response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            response.headers["Access-Control-Max-Age"] = "86400"
         return response
+
+    @app.before_request
+    def handle_preflight():
+        if request.method == "OPTIONS" and request.path in ("/api/pair", "/api/status", "/health"):
+            return _apply_cors_headers(app.make_response(("", 204)))
+        return None
+
+    @app.after_request
+    def add_cors_headers(response):
+        return _apply_cors_headers(response)
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(exc):
+        logger.exception("Unhandled server error on %s: %s", request.path, exc)
+        resp = jsonify({"ok": False, "error": "Internal server error"})
+        resp.status_code = 500
+        return _apply_cors_headers(resp)
 
     @app.route("/health")
     def health():
