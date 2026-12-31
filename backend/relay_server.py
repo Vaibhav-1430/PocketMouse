@@ -262,6 +262,17 @@ def create_relay_app(
 
     @app.before_request
     def handle_preflight():
+        if request.path in ("/ws/phone", "/ws/laptop"):
+            logger.info(
+                "WS handshake request path=%s method=%s upgrade=%s connection=%s origin=%s proto=%s has_token=%s",
+                request.path,
+                request.method,
+                request.headers.get("Upgrade", "<none>"),
+                request.headers.get("Connection", "<none>"),
+                request.headers.get("Origin", "<none>"),
+                request.headers.get("X-Forwarded-Proto", request.scheme),
+                bool(request.args.get("token")),
+            )
         if request.method == "OPTIONS" and request.path in ("/api/pair", "/api/status", "/health"):
             return _apply_cors_headers(app.make_response(("", 204)))
         return None
@@ -313,10 +324,12 @@ def create_relay_app(
         paired = state.pair_with_pin(pin)
         if not paired:
             state.record_auth_failure(client_ip)
+            logger.warning("HTTP pair rejected for ip=%s (invalid, expired, or laptop offline)", client_ip)
             return jsonify({"ok": False, "error": "Invalid, expired, or offline pairing PIN"}), 401
 
         state.clear_auth_failures(client_ip)
         token, device_id, ttl, laptop_info = paired
+        logger.info("HTTP pair succeeded for ip=%s device=%s laptop_online=%s", client_ip, device_id, laptop_info["online"])
         return jsonify({
             "ok": True,
             "token": token,
@@ -405,43 +418,52 @@ def create_relay_app(
     def ws_phone(ws):
         client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
         origin = request.headers.get("Origin", "<none>")
-        logger.info("Phone WS connection opened from %s (origin=%s)", client_ip, origin)
+        logger.info(
+            "Phone WS handler entered: ip=%s origin=%s mode=%s connected=%s has_token_query=%s",
+            client_ip,
+            origin,
+            getattr(ws, "mode", "unknown"),
+            getattr(ws, "connected", None),
+            bool(request.args.get("token")),
+        )
 
         device_id: Optional[str] = None
         active_token: Optional[str] = None
         msg_window_start = time.monotonic()
         msg_count = 0
 
-        # Optional token in query string (?token=...) for immediate post-pair auth
-        query_token = request.args.get("token", "").strip()
-        if query_token:
-            dev_id = state.validate_token(query_token)
-            if dev_id:
-                device_id = dev_id
-                active_token = query_token
-                state.attach_phone_ws(active_token, ws)
-                with state.lock:
-                    laptop = state.laptops.get(device_id, {})
-                    online = bool(laptop.get("online", False))
-                    cfg = laptop.get("config", MotionConfig().to_dict())
-                    paused = bool(laptop.get("paused", False))
-                    estop = bool(laptop.get("emergency_stopped", False))
-                ws.send(json.dumps({
-                    "type": "auth_ok",
-                    "token": active_token,
-                    "device_id": device_id,
-                    "online": online,
-                    "config": cfg,
-                    "presets": PRESETS,
-                    "paused": paused,
-                    "emergency_stopped": estop,
-                }))
-                logger.info("Phone WS authenticated via query token for device %s", device_id)
-            else:
-                logger.warning("Phone WS rejected expired/invalid query token from %s", client_ip)
-                ws.send(json.dumps({"type": "auth_error", "message": "Session token expired or invalid"}))
-
         try:
+            # Optional token in query string (?token=...) for immediate post-pair auth
+            query_token = request.args.get("token", "").strip()
+            if query_token:
+                dev_id = state.validate_token(query_token)
+                logger.info("Phone WS query token lookup: ip=%s matched_device=%s", client_ip, dev_id or "<none>")
+                if dev_id:
+                    device_id = dev_id
+                    active_token = query_token
+                    state.attach_phone_ws(active_token, ws)
+                    with state.lock:
+                        laptop = state.laptops.get(device_id, {})
+                        online = bool(laptop.get("online", False))
+                        cfg = laptop.get("config", MotionConfig().to_dict())
+                        paused = bool(laptop.get("paused", False))
+                        estop = bool(laptop.get("emergency_stopped", False))
+                    ws.send(json.dumps({
+                        "type": "auth_ok",
+                        "token": active_token,
+                        "device_id": device_id,
+                        "online": online,
+                        "config": cfg,
+                        "presets": PRESETS,
+                        "paused": paused,
+                        "emergency_stopped": estop,
+                    }))
+                    logger.info("Phone WS authenticated via query token for device=%s laptop_online=%s", device_id, online)
+                else:
+                    logger.warning("Phone WS rejected expired/invalid query token from %s", client_ip)
+                    ws.send(json.dumps({"type": "auth_error", "message": "Session token expired or invalid"}))
+
+            logger.info("Phone WS entering receive loop: ip=%s device=%s", client_ip, device_id or "<unauthenticated>")
             while True:
                 raw = ws.receive()
                 if raw is None:

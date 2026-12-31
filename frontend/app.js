@@ -181,18 +181,23 @@
     }
 
     const wsUrl = getWebSocketUrl();
+    const safeWsUrl = wsUrl.split("?")[0];
+    console.info("PocketMouse connecting WebSocket:", safeWsUrl);
     setConnState("reconnecting", remoteRelayUrl ? "Waking relay..." : "Connecting...");
 
     ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {
+      console.info("PocketMouse WebSocket open:", safeWsUrl);
       reconnectDelay = 1000;
-      if (sessionToken) {
-        sendWS({ type: "auth", token: sessionToken });
-      } else if (urlPin && /^\d{4,6}$/.test(urlPin)) {
-        sendWS({ type: "auth", pin: urlPin });
-      } else {
-        setConnState("reconnecting", "Pair Required");
+      if (!isAuthenticated) {
+        if (sessionToken) {
+          sendWS({ type: "auth", token: sessionToken });
+        } else if (urlPin && /^\d{4,6}$/.test(urlPin)) {
+          sendWS({ type: "auth", pin: urlPin });
+        } else {
+          setConnState("reconnecting", "Pair Required");
+        }
       }
       startPingLoop();
     };
@@ -275,6 +280,7 @@
 
     ws.onclose = (event) => {
       stopPingLoop();
+      console.warn("PocketMouse WebSocket closed:", { code: event.code, reason: event.reason, wasClean: event.wasClean });
       const wasAuthenticated = isAuthenticated;
       isAuthenticated = false;
       latencyBadge.textContent = "-- ms";
@@ -288,9 +294,9 @@
     };
 
     ws.onerror = () => {
-      console.error("PocketMouse WebSocket error for:", wsUrl);
+      console.error("PocketMouse WebSocket error for:", safeWsUrl);
       if (!isAuthenticated) {
-        showPairError(`WebSocket connection to ${wsUrl.split("?")[0]} failed. Verify the backend is online.`);
+        showPairError(`WebSocket connection to ${safeWsUrl} failed. Verify the backend is online.`);
       }
     };
   }

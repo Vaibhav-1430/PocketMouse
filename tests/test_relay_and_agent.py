@@ -235,6 +235,59 @@ def test_cors_headers_across_endpoints_and_errors():
     assert evil.headers.get("Access-Control-Allow-Origin") is None
 
 
+def test_http_101_websocket_upgrade_headers():
+    """Verify /ws/phone returns HTTP 101 Switching Protocols with Chrome-style headers."""
+    import base64
+    import os
+
+    port = _get_free_port()
+    app, state = create_relay_app(agent_secret="sec123", token_secret="tok123")
+    server = make_server("127.0.0.1", port, app, threaded=True)
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+
+    class DummyWS:
+        def send(self, _):
+            pass
+
+    state.register_laptop("ws101-win", DummyWS(), "556677")
+    paired = state.pair_with_pin("556677")
+    assert paired is not None
+    token = paired[0]
+
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET /ws/phone?token={token} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            "Connection: Upgrade\r\n"
+            "Upgrade: websocket\r\n"
+            "Origin: https://pocketmouse-plk5.vercel.app\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n"
+            "\r\n"
+        ).encode("ascii")
+        sock.sendall(req)
+
+        raw_resp = b""
+        while b"\r\n\r\n" not in raw_resp:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            raw_resp += chunk
+
+        header_block = raw_resp.split(b"\r\n\r\n", 1)[0].decode("latin1")
+        assert header_block.startswith("HTTP/1.1 101 Switching Protocols"), f"Unexpected handshake: {header_block}"
+        assert "Upgrade: websocket" in header_block
+        assert "Connection: Upgrade" in header_block
+        assert "Sec-WebSocket-Accept:" in header_block
+    finally:
+        sock.close()
+        server.shutdown()
+
+
 def test_to_wss_url():
     assert to_wss_url("https://pocketmouse.onrender.com/") == "wss://pocketmouse.onrender.com/ws/laptop"
     assert to_wss_url("http://127.0.0.1:5000") == "ws://127.0.0.1:5000/ws/laptop"
