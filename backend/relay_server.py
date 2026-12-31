@@ -376,10 +376,42 @@ def create_relay_app(
     @sock.route("/ws/phone")
     def ws_phone(ws):
         client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
+        origin = request.headers.get("Origin", "<none>")
+        logger.info("Phone WS connection opened from %s (origin=%s)", client_ip, origin)
+
         device_id: Optional[str] = None
         active_token: Optional[str] = None
         msg_window_start = time.monotonic()
         msg_count = 0
+
+        # Optional token in query string (?token=...) for immediate post-pair auth
+        query_token = request.args.get("token", "").strip()
+        if query_token:
+            dev_id = state.validate_token(query_token)
+            if dev_id:
+                device_id = dev_id
+                active_token = query_token
+                state.attach_phone_ws(active_token, ws)
+                with state.lock:
+                    laptop = state.laptops.get(device_id, {})
+                    online = bool(laptop.get("online", False))
+                    cfg = laptop.get("config", MotionConfig().to_dict())
+                    paused = bool(laptop.get("paused", False))
+                    estop = bool(laptop.get("emergency_stopped", False))
+                ws.send(json.dumps({
+                    "type": "auth_ok",
+                    "token": active_token,
+                    "device_id": device_id,
+                    "online": online,
+                    "config": cfg,
+                    "presets": PRESETS,
+                    "paused": paused,
+                    "emergency_stopped": estop,
+                }))
+                logger.info("Phone WS authenticated via query token for device %s", device_id)
+            else:
+                logger.warning("Phone WS rejected expired/invalid query token from %s", client_ip)
+                ws.send(json.dumps({"type": "auth_error", "message": "Session token expired or invalid"}))
 
         try:
             while True:
@@ -432,6 +464,7 @@ def create_relay_app(
 
                     if not device_id or not active_token:
                         state.record_auth_failure(client_ip)
+                        logger.warning("Phone WS auth failed from %s", client_ip)
                         ws.send(json.dumps({"type": "auth_error", "message": "Invalid or expired PIN/token"}))
                         continue
 
@@ -482,10 +515,11 @@ def create_relay_app(
                     ws.send(json.dumps({"type": "device_status", "online": False}))
 
         except Exception as exc:
-            logger.debug("Phone WS ended (%s): %s", client_ip, exc)
+            logger.info("Phone WS ended (%s, device=%s): %s", client_ip, device_id, exc)
         finally:
             if active_token:
                 state.detach_phone_ws(active_token, ws)
+            logger.info("Phone WS closed (%s, device=%s)", client_ip, device_id)
 
     return app, state
 

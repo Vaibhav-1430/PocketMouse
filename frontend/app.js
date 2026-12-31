@@ -108,7 +108,8 @@
       if (wsBase.startsWith("https://")) wsBase = "wss://" + wsBase.slice(8);
       else if (wsBase.startsWith("http://")) wsBase = "ws://" + wsBase.slice(7);
       else if (!wsBase.startsWith("wss://") && !wsBase.startsWith("ws://")) wsBase = "wss://" + wsBase;
-      return `${wsBase}/ws/phone`;
+      const qs = sessionToken ? `?token=${encodeURIComponent(sessionToken)}` : "";
+      return `${wsBase}/ws/phone${qs}`;
     }
     const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:";
     return `${wsScheme}//${window.location.host}/ws`;
@@ -130,8 +131,52 @@
     }
   }
 
+  function showPairError(msg) {
+    pairError.textContent = msg;
+    pairError.classList.remove("hidden");
+  }
+
+  async function pairViaHttp(pin) {
+    setConnState("reconnecting", "Pairing...");
+    pairError.classList.add("hidden");
+    try {
+      const res = await fetch(`${remoteRelayUrl}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+      if (!res.ok || !data.ok) {
+        const errMsg = data.error || `Pairing failed (HTTP ${res.status})`;
+        setConnState("disconnected", "Pair Failed");
+        showPairError(errMsg);
+        return false;
+      }
+
+      sessionToken = data.token;
+      sessionStorage.setItem("pm_token", sessionToken);
+      if (data.presets) presets = data.presets;
+      if (data.config) applyConfig(data.config);
+      connectWS();
+      return true;
+    } catch (err) {
+      setConnState("disconnected", "Relay Unreachable");
+      showPairError(`Cannot reach relay (${remoteRelayUrl}). Render may still be waking up—retry in a few seconds.`);
+      return false;
+    }
+  }
+
   function connectWS() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    if (remoteRelayUrl && !sessionToken) {
+      setConnState("disconnected", "Pair Required");
       return;
     }
 
@@ -228,16 +273,25 @@
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       stopPingLoop();
+      const wasAuthenticated = isAuthenticated;
       isAuthenticated = false;
-      setConnState("reconnecting", "Reconnecting...");
       latencyBadge.textContent = "-- ms";
+      if (!wasAuthenticated && !sessionToken) {
+        setConnState("disconnected", "Disconnected");
+        showPairError(`WebSocket closed before pairing (code ${event.code || 1006}).`);
+        return;
+      }
+      setConnState("reconnecting", "Reconnecting...");
       scheduleReconnect();
     };
 
     ws.onerror = () => {
-      // onclose handles reconnection
+      console.error("PocketMouse WebSocket error for:", wsUrl);
+      if (!isAuthenticated) {
+        showPairError(`WebSocket connection to ${wsUrl.split("?")[0]} failed. Verify the backend is online.`);
+      }
     };
   }
 
@@ -264,7 +318,7 @@
     }
   }
 
-  pairForm.addEventListener("submit", (e) => {
+  pairForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!relayInput.classList.contains("hidden")) {
       const enteredRelay = relayInput.value.trim().replace(/\/+$/, "");
@@ -276,11 +330,16 @@
     }
     const pin = pinInput.value.trim();
     if (!/^\d{4,6}$/.test(pin)) {
-      pairError.textContent = "Enter a 4 or 6-digit PIN";
-      pairError.classList.remove("hidden");
+      showPairError("Enter a 4 or 6-digit PIN");
       return;
     }
     pairError.classList.add("hidden");
+
+    if (remoteRelayUrl) {
+      await pairViaHttp(pin);
+      return;
+    }
+
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       connectWS();
       setTimeout(() => sendWS({ type: "auth", pin }), 400);
@@ -606,6 +665,14 @@
     }
   });
 
-  // Boot
-  connectWS();
+  // Boot: only auto-connect if we already have a sessionToken, a QR ?pin=, or are in Local Wi-Fi mode
+  if (sessionToken) {
+    connectWS();
+  } else if (remoteRelayUrl && urlPin && /^\d{4,6}$/.test(urlPin)) {
+    pairViaHttp(urlPin);
+  } else if (!remoteRelayUrl) {
+    connectWS();
+  } else {
+    setConnState("disconnected", "Pair Required");
+  }
 })();
